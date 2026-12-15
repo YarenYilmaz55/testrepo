@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mini Alan Temizleme Oyunu</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+  body {
+    background: linear-gradient(135deg, #1a1c2c 0%, #2a2438 100%);
+    color: #fff;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+  #hud {
+    display: flex;
+    gap: 24px;
+    background: rgba(255, 255, 255, 0.08);
+    padding: 12px 28px;
+    border-radius: 16px;
+    margin-bottom: 14px;
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .stat span {
+    color: #a882ff;
+    font-size: 18px;
+    margin-left: 4px;
+  }
+  #game-container {
+    position: relative;
+    width: 800px;
+    height: 520px;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    border: 2px solid rgba(168, 130, 255, 0.35);
+    background: #141522;
+    cursor: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(20, 21, 34, 0.85);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+    cursor: default;
+  }
+  #overlay h1 {
+    font-size: 32px;
+    margin-bottom: 10px;
+    color: #c5a3ff;
+  }
+  #overlay p {
+    font-size: 15px;
+    color: #cbd5e1;
+    max-width: 420px;
+    line-height: 1.5;
+    margin-bottom: 24px;
+  }
+  button {
+    background: linear-gradient(135deg, #8b5cf6, #ec4899);
+    color: white;
+    border: none;
+    padding: 12px 32px;
+    font-size: 17px;
+    font-weight: bold;
+    border-radius: 12px;
+    cursor: pointer;
+    transition: transform 0.15s, box-shadow 0.15s;
+    box-shadow: 0 6px 20px rgba(139, 92, 246, 0.4);
+  }
+  button:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 25px rgba(236, 72, 153, 0.5);
+  }
+</style>
+</head>
+<body>
+
+  <div id="hud">
+    <div class="stat">Seviye: <span id="levelEl">1</span></div>
+    <div class="stat">Temizlik: <span id="progressEl">%0</span></div>
+    <div class="stat">Süre: <span id="timeEl">30</span>s</div>
+    <div class="stat">Puan: <span id="scoreEl">0</span></div>
+  </div>
+
+  <div id="game-container">
+    <canvas id="gameCanvas" width="800" height="520"></canvas>
+    <div id="overlay">
+      <h1 id="overlayTitle">Mini Alan Temizleyici</h1>
+      <p id="overlayDesc">Fareyi hareket ettirerek parlayan tozları ve kristalleri süpür. Topladıkça çekim alanın büyür! Kırmızı dikenlere dikkat et.</p>
+      <button id="startBtn">Oyuna Başla</button>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayDesc = document.getElementById('overlayDesc');
+const startBtn = document.getElementById('startBtn');
+
+const levelEl = document.getElementById('levelEl');
+const progressEl = document.getElementById('progressEl');
+const timeEl = document.getElementById('timeEl');
+const scoreEl = document.getElementById('scoreEl');
+
+let gameState = 'menu'; // menu, playing, gameover
+let level = 1;
+let score = 0;
+let timeLeft = 30;
+let timerInterval = null;
+
+const player = {
+  x: 400,
+  y: 260,
+  targetX: 400,
+  targetY: 260,
+  baseRadius: 22,
+  radius: 22,
+  suctionRange: 45,
+  hurtTimer: 0
+};
+
+let items = [];
+let hazards = [];
+let particles = [];
+let totalItemsInLevel = 0;
+
+// Fare ve dokunmatik takibi
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  player.targetX = e.clientX - rect.left;
+  player.targetY = e.clientY - rect.top;
+});
+
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const touch = e.touches[0];
+  player.targetX = touch.clientX - rect.left;
+  player.targetY = touch.clientY - rect.top;
+}, { passive: false });
+
+function spawnParticles(x, y, color, count = 8) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 3;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      color,
+      size: 2 + Math.random() * 3
+    });
+  }
+}
+
+function initLevel(lvl) {
+  items = [];
+  hazards = [];
+  particles = [];
+
+  player.radius = player.baseRadius;
+  player.suctionRange = 48;
+  player.hurtTimer = 0;
+
+  const dustCount = 25 + lvl * 8;
+  const crystalCount = 3 + Math.floor(lvl / 2);
+  const hazardCount = 2 + lvl;
+
+  // Normal toz parçacıkları
+  for (let i = 0; i < dustCount; i++) {
+    items.push({
+      x: 30 + Math.random() * (canvas.width - 60),
+      y: 30 + Math.random() * (canvas.height - 60),
+      radius: 6 + Math.random() * 4,
+      type: 'dust',
+      color: ['#fde047', '#67e8f9', '#f9a8d4', '#a7f3d0'][Math.floor(Math.random() * 4)],
+      points: 10
+    });
+  }
+
+  // Büyük bonus kristaller
+  for (let i = 0; i < crystalCount; i++) {
+    items.push({
+      x: 40 + Math.random() * (canvas.width - 80),
+      y: 40 + Math.random() * (canvas.height - 80),
+      radius: 10,
+      type: 'crystal',
+      color: '#c084fc',
+      points: 35
+    });
+  }
+
+  // Hareketli veya sabit kırmızı dikenler
+  for (let i = 0; i < hazardCount; i++) {
+    let hx, hy;
+    do {
+      hx = 50 + Math.random() * (canvas.width - 100);
+      hy = 50 + Math.random() * (canvas.height - 100);
+    } while (Math.hypot(hx - player.x, hy - player.y) < 120);
+
+    const isMoving = lvl >= 2 && i % 2 === 0;
+    hazards.push({
+      x: hx,
+      y: hy,
+      radius: 15,
+      vx: isMoving ? (Math.random() < 0.5 ? 1.5 : -1.5) * (1 + lvl * 0.15) : 0,
+      vy: isMoving ? (Math.random() < 0.5 ? 1.5 : -1.5) * (1 + lvl * 0.15) : 0,
+      angle: 0
+    });
+  }
+
+  totalItemsInLevel = items.length;
+  timeLeft = Math.max(18, 30 - lvl);
+  updateHUD();
+}
+
+function updateHUD() {
+  levelEl.textContent = level;
+  scoreEl.textContent = score;
+  timeEl.textContent = timeLeft;
+  const cleaned = totalItemsInLevel - items.length;
+  const pct = totalItemsInLevel === 0 ? 100 : Math.floor((cleaned / totalItemsInLevel) * 100);
+  progressEl.textContent = `%${pct}`;
+}
+
+function startGame() {
+  level = 1;
+  score = 0;
+  gameState = 'playing';
+  overlay.style.display = 'none';
+  initLevel(level);
+
+  clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    if (gameState !== 'playing') return;
+    timeLeft--;
+    updateHUD();
+    if (timeLeft <= 0) {
+      endGame('Süre Doldu!', `Toplam Puanın: ${score} | Ulaşılan Seviye: ${level}`);
+    }
+  }, 1000);
+}
+
+function endGame(title, desc) {
+  gameState = 'gameover';
+  clearInterval(timerInterval);
+  overlayTitle.textContent = title;
+  overlayDesc.textContent = desc;
+  startBtn.textContent = 'Tekrar Oyna';
+  overlay.style.display = 'flex';
+}
+
+function update() {
+  if (gameState !== 'playing') return;
+
+  // Yumuşak hareket takibi
+  player.x += (player.targetX - player.x) * 0.22;
+  player.y += (player.targetY - player.y) * 0.22;
+
+  if (player.hurtTimer > 0) player.hurtTimer--;
+
+  // Dikenleri hareket ettir
+  for (let h of hazards) {
+    h.x += h.vx;
+    h.y += h.vy;
+    h.angle += 0.04;
+
+    if (h.x < h.radius || h.x > canvas.width - h.radius) h.vx *= -1;
+    if (h.y < h.radius || h.y > canvas.height - h.radius) h.vy *= -1;
+
+    // Oyuncu dikene çarparsa
+    const dist = Math.hypot(player.x - h.x, player.y - h.y);
+    if (dist < player.radius + h.radius - 4 && player.hurtTimer === 0) {
+      player.hurtTimer = 45;
+      score = Math.max(0, score - 50);
+      player.radius = Math.max(player.baseRadius, player.radius - 6);
+      player.suctionRange = Math.max(48, player.suctionRange - 12);
+      spawnParticles(player.x, player.y, '#ef4444', 16);
+      updateHUD();
+    }
+  }
+
+  // Eşyaları çek ve topla
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    const dx = player.x - item.x;
+    const dy = player.y - item.y;
+    const dist = Math.hypot(dx, dy);
+
+    // Çekim alanı içindeyse süpürgeye doğru çek
+    if (dist < player.suctionRange) {
+      item.x += (dx / dist) * 5.5;
+      item.y += (dy / dist) * 5.5;
+    }
+
+    // Süpürgeye değdiyse topla
+    if (dist < player.radius + item.radius * 0.5) {
+      score += item.points;
+      player.radius = Math.min(46, player.radius + (item.type === 'crystal' ? 1.2 : 0.35));
+      player.suctionRange = Math.min(130, player.suctionRange + (item.type === 'crystal' ? 3 : 0.9));
+      spawnParticles(item.x, item.y, item.color, item.type === 'crystal' ? 12 : 6);
+      items.splice(i, 1);
+      updateHUD();
+    }
+  }
+
+  // Efekt parçacıkları
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= 0.04;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Seviye tamamlandı mı?
+  if (items.length === 0) {
+    score += timeLeft * 15; // Kalan süre bonusu
+    level++;
+    spawnParticles(player.x, player.y, '#a882ff', 25);
+    initLevel(level);
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Arka plan ızgara deseni
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < canvas.width; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y < canvas.height; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
+
+  // Çekim alanı halkası
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, player.suctionRange, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(139, 92, 246, 0.08)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(168, 130, 255, 0.25)';
+  ctx.setLineDash([6, 6]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Toplanacak eşyalar
+  for (let item of items) {
+    ctx.beginPath();
+    if (item.type === 'crystal') {
+      // Elmas/Kristal şekli
+      ctx.moveTo(item.x, item.y - item.radius);
+      ctx.lineTo(item.x + item.radius, item.y);
+      ctx.lineTo(item.x, item.y + item.radius);
+      ctx.lineTo(item.x - item.radius, item.y);
+      ctx.closePath();
+    } else {
+      ctx.arc(item.x, item.y, item.radius, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = item.color;
+    ctx.shadowColor = item.color;
+    ctx.shadowBlur = 10;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  // Dikenler (Tehlikeler)
+  for (let h of hazards) {
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.angle);
+    ctx.beginPath();
+    const spikes = 8;
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? h.radius + 5 : h.radius - 4;
+      const a = (i * Math.PI) / spikes;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#ef4444';
+    ctx.shadowColor = '#ef4444';
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Efekt parçacıkları
+  for (let p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Süpürge Robotu (Oyuncu)
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+  ctx.fillStyle = player.hurtTimer > 0 && player.hurtTimer % 6 < 3 ? '#ef4444' : '#8b5cf6';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#e9d5ff';
+  ctx.stroke();
+
+  // Robot gözleri
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(player.x - player.radius * 0.3, player.y - player.radius * 0.15, player.radius * 0.16, 0, Math.PI * 2);
+  ctx.arc(player.x + player.radius * 0.3, player.y - player.radius * 0.15, player.radius * 0.16, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+startBtn.addEventListener('click', startGame);
+loop();
+</script>
+</body>
+</html>
